@@ -32,6 +32,9 @@ struct Polyphony : public AudioComponent {
 		VoiceContext context;
 		std::shared_ptr<AudioComponent> graphRoot;
 
+		// Template component id -> this voice's copy of it
+		std::unordered_map<unsigned int, std::shared_ptr<AudioComponent>> bySource;
+
 		// Components of graphRoot with a release stage (non-owning, kept alive by graphRoot).
 		// A released voice is freed once all of them have finished their release.
 		std::vector<AudioComponent*> releaseNodes;
@@ -159,6 +162,13 @@ struct Polyphony : public AudioComponent {
 		}
 	}
 
+	// This voice's copy of the template component `templateId`, or nullptr
+	static AudioComponent* voiceCopy(const Voice& v, unsigned int templateId)
+	{
+		auto it = v.bySource.find(templateId);
+		return it != v.bySource.end() ? it->second.get() : nullptr;
+	}
+
 	void deactivateVoice(Voice& v)
 	{
 		v.active = false;
@@ -256,9 +266,24 @@ private:
 
 	void buildVoiceGraph(Voice& v)
 	{
-		v.graphRoot = inputs[audioTemplate].front().component->deepClone();
+		AudioComponent::CloneMap copies;
+		v.graphRoot = inputs[audioTemplate].front().component->deepClone(copies);
+
+		v.bySource.clear();
+		for (auto& [original, copy] : copies)
+			v.bySource[original->id] = copy;
+
+		collectReleaseNodes(v);
+	}
+
+	static void collectReleaseNodes(Voice& v)
+	{
 		v.releaseNodes.clear();
-		collectReleaseNodes(v.graphRoot, v.releaseNodes);
+		for (auto& [templateId, copy] : v.bySource)
+		{
+			if (copy->hasReleaseTail())
+				v.releaseNodes.push_back(copy.get());
+		}
 	}
 
 	// Oldest voice matching `eligible`, compared on `age` (smaller = older), or nullptr
@@ -282,15 +307,5 @@ private:
 				return false;
 		}
 		return true;
-	}
-
-	static void collectReleaseNodes(const std::shared_ptr<AudioComponent>& node, std::vector<AudioComponent*>& result)
-	{
-		if (!node) return;
-		if (node->hasReleaseTail())
-			result.push_back(node.get());
-		for (auto& slot : node->inputs)
-			for (auto& child : slot)
-				collectReleaseNodes(child.component, result);
 	}
 };
