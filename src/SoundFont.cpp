@@ -10,6 +10,7 @@ bool SoundFont::loadSoundFontFile(const fs::path& filepath, const unsigned int& 
 	// Delete previous loaded instrument
 	deleteLoadedSoundFont();
 	_tinySoundFont = nullptr;
+	_version++;
 
 	_tinySoundFont = tsf_load_filename(filepath.string().c_str());
 	if (_tinySoundFont == nullptr)
