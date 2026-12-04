@@ -18,14 +18,14 @@
 #include "Logger.hpp"
 
 // Turns the UI node graph into the backend AudioComponent graph.
-// Each compile diffs the UI graph against the previous one: parameter-only changes are
-// applied in place (to the template components and to every voice copy), so sounding
-// notes are not interrupted. Structure changes rebuild the backend.
+// Each compile diffs the UI graph against the previous one and patches the backend in place:
+// components of unchanged nodes (and every voice copy of them) keep their state, so sounding
+// notes are not interrupted. The first compile is simply a diff against an empty graph.
 class Compiler {
 public:
 	void compile(Instrument& instrument, NodeManager& nodeManager, LinkManager& linkManager);
 
-	// Force the next compile to rebuild everything (e.g. after loading a file)
+	// Drop the compiled graph: the next compile rebuilds everything (e.g. after loading a file)
 	void invalidate();
 
 private:
@@ -60,17 +60,16 @@ private:
 	GraphStructure buildStructure(NodeManager& nodeManager, LinkManager& linkManager) const;
 	void addToStructure(const std::shared_ptr<Node>& node, NodeManager& nodeManager, LinkManager& linkManager, GraphStructure& structure) const;
 
-	// Rebuild the whole backend graph from the UI graph
-	void rebuild(Instrument& instrument, NodeManager& nodeManager, LinkManager& linkManager);
+	// Patch the backend to match a new graph structure: create/drop components of nodes that
+	// joined/left the graph, rewire, then update Master and the Polyphony voices
+	void applyStructureChanges(Instrument& instrument, NodeManager& nodeManager, const GraphStructure& structure);
+
+	// Rebuild Master's inputs, wrapping sub-graphs driven by a MIDI source in a Polyphony
+	// (existing Polyphony nodes are kept and their voices synced with the patched template)
+	void wireMaster(Instrument& instrument, unsigned int masterNodeId, const GraphStructure& structure);
 
 	// Push changed UI parameters into the template components and their voice copies
 	void applyParameterChanges(NodeManager& nodeManager);
-
-	// Recursively compile a UI node and its inputs into AudioComponents
-	std::shared_ptr<AudioComponent> compileNode(
-		const std::shared_ptr<Node>& uiNode,
-		NodeManager& nodeManager,
-		LinkManager& linkManager);
 
 	// Get the UI nodes (and the specific output slot used) connected to each input pin of a node
 	static std::vector<std::vector<NodeConnection>> getNodeInputs(
