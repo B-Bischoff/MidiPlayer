@@ -2,22 +2,29 @@
 
 void Compiler::compile(Instrument& instrument, NodeManager& nodeManager, LinkManager& linkManager)
 {
-	GraphStructure structure = buildStructure(nodeManager, linkManager);
-
-	if (&instrument != _lastInstrument || structure != _lastStructure)
+	if (&instrument != _lastInstrument)
 	{
-		rebuild(instrument, nodeManager, linkManager);
-		_lastStructure = std::move(structure);
+		invalidate();
 		_lastInstrument = &instrument;
 	}
-	else
+
+	GraphStructure structure = buildStructure(nodeManager, linkManager);
+	if (structure == _lastStructure)
+	{
 		applyParameterChanges(nodeManager);
+		return;
+	}
+
+	applyStructureChanges(instrument, nodeManager, structure);
+	_lastStructure = std::move(structure);
 }
 
 void Compiler::invalidate()
 {
 	_lastStructure = {};
 	_lastInstrument = nullptr;
+	_nodeMap.clear();
+	_polyMap.clear();
 }
 
 Compiler::GraphStructure Compiler::buildStructure(NodeManager& nodeManager, LinkManager& linkManager) const
@@ -32,7 +39,7 @@ void Compiler::addToStructure(const std::shared_ptr<Node>& node, NodeManager& no
 	if (!structure.nodes.emplace(node->id, std::type_index(typeid(*node))).second)
 		return; // Already visited
 
-	// Same traversal as compileNode(), so the structure describes exactly what gets compiled
+	// Pins without a backend input (inputId < 0) are not part of the compiled graph
 	auto inputs = getNodeInputs(node, nodeManager, linkManager);
 	for (size_t pinIdx = 0; pinIdx < inputs.size() && pinIdx < node->inputs.size(); pinIdx++)
 	{
@@ -47,45 +54,96 @@ void Compiler::addToStructure(const std::shared_ptr<Node>& node, NodeManager& no
 	}
 }
 
-void Compiler::rebuild(Instrument& instrument, NodeManager& nodeManager, LinkManager& linkManager)
+void Compiler::applyStructureChanges(Instrument& instrument, NodeManager& nodeManager, const GraphStructure& structure)
 {
-	// Components of nodes no longer reachable from Master are freed by this
-	// rebuild; reachable nodes get their pointer back in compileNode().
-	nodeManager.clearAudioComponentPointers();
+	const std::shared_ptr<Node>& masterNode = nodeManager.getMasterNode();
 
-	const auto& masterNode = nodeManager.getMasterNode();
+	// Drop components of nodes that left the graph (or were replaced by a node of another type)
+	for (auto it = _nodeMap.begin(); it != _nodeMap.end(); )
+	{
+		auto node = structure.nodes.find(it->first);
+		auto previous = _lastStructure.nodes.find(it->first);
+		const bool typeChanged = node != structure.nodes.end() && previous != _lastStructure.nodes.end() && node->second != previous->second;
+		if (node == structure.nodes.end() || typeChanged)
+			it = _nodeMap.erase(it);
+		else
+			++it;
+	}
+
+	// Create components for nodes that joined the graph
+	for (const auto& [nodeId, type] : structure.nodes)
+	{
+		if (nodeId == masterNode->id || _nodeMap.count(nodeId))
+			continue;
+		Node* node = nodeManager.findNodeById(nodeId).get();
+		NodeInfo info = nodeManager.getNodeInfo(node);
+		_nodeMap[nodeId].reset(info.convertNodeToAudioComponent(node));
+	}
+
+	// Rewire every component from the links (rewiring keeps the components' state)
+	for (auto& [nodeId, component] : _nodeMap)
+		component->clearInputs();
+	for (const auto& [source, outputSlot, target, inputId] : structure.links)
+	{
+		if (target != masterNode->id && source != masterNode->id)
+			_nodeMap.at(target)->addInput(inputId, _nodeMap.at(source), outputSlot);
+	}
+
+	wireMaster(instrument, masterNode->id, structure);
+
+	// Keep UI ↔ backend references in sync (nodes outside the graph point to nothing)
+	nodeManager.clearAudioComponentPointers();
 	masterNode->audioComponentId = instrument.master.id;
 	masterNode->audioComponent = &instrument.master;
-
-	instrument.master.clearInputs();
-	_nodeMap.clear();
-	_polyMap.clear();
-
-	auto masterInputs = getNodeInputs(masterNode, nodeManager, linkManager);
-	for (size_t pinIdx = 0; pinIdx < masterInputs.size() && pinIdx < masterNode->inputs.size(); pinIdx++)
+	for (auto& [nodeId, component] : _nodeMap)
 	{
-		int inputId = masterNode->inputs[pinIdx].inputId;
-		if (inputId < 0) continue;
-
-		for (auto& inputNode : masterInputs[pinIdx])
-		{
-			auto component = compileNode(inputNode.node, nodeManager, linkManager);
-			if (!component) continue;
-
-			// A sub-tree driven by a MIDI source is played polyphonically
-			if (containsMidiSource(component))
-			{
-				auto poly = std::make_shared<Polyphony>();
-				poly->midiSource = findMidiSource(component);
-				poly->addInput(Polyphony::audioTemplate, component, inputNode.outputIndex);
-				poly->compileVoices();
-				_polyMap[inputNode.node->id] = poly;
-				instrument.master.addInput(inputId, poly);
-			}
-			else
-				instrument.master.addInput(inputId, component, inputNode.outputIndex);
-		}
+		const std::shared_ptr<Node>& node = nodeManager.findNodeById(nodeId);
+		node->audioComponentId = component->id;
+		node->audioComponent = component.get();
 	}
+
+	// Parameters of kept nodes may have changed in the same edit
+	applyParameterChanges(nodeManager);
+}
+
+void Compiler::wireMaster(Instrument& instrument, unsigned int masterNodeId, const GraphStructure& structure)
+{
+	instrument.master.clearInputs();
+	std::unordered_map<unsigned int, std::shared_ptr<Polyphony>> polyMap;
+
+	for (const auto& [source, outputSlot, target, inputId] : structure.links)
+	{
+		if (target != masterNodeId)
+			continue;
+
+		const std::shared_ptr<AudioComponent>& root = _nodeMap.at(source);
+
+		// A sub-graph driven by a MIDI source is played polyphonically
+		if (!containsMidiSource(root))
+		{
+			instrument.master.addInput(inputId, root, outputSlot);
+			continue;
+		}
+
+		std::shared_ptr<Polyphony>& poly = polyMap[source];
+		if (!poly)
+		{
+			auto existing = _polyMap.find(source);
+			const bool reused = existing != _polyMap.end();
+			poly = reused ? existing->second : std::make_shared<Polyphony>();
+
+			poly->clearInputs();
+			poly->midiSource = findMidiSource(root);
+			poly->addInput(Polyphony::audioTemplate, root, outputSlot);
+			if (reused)
+				poly->syncVoicesWithTemplate(); // Keeps sounding voices
+			else
+				poly->compileVoices();
+		}
+		instrument.master.addInput(inputId, poly);
+	}
+
+	_polyMap = std::move(polyMap);
 }
 
 void Compiler::applyParameterChanges(NodeManager& nodeManager)
@@ -106,43 +164,6 @@ void Compiler::applyParameterChanges(NodeManager& nodeManager)
 			}
 		}
 	}
-}
-
-std::shared_ptr<AudioComponent> Compiler::compileNode(
-	const std::shared_ptr<Node>& uiNode,
-	NodeManager& nodeManager,
-	LinkManager& linkManager)
-{
-	if (!uiNode || uiNode->type == MasterUI)
-		return nullptr;
-
-	// Already compiled during this rebuild (node shared by several paths)
-	auto it = _nodeMap.find(uiNode->id);
-	if (it != _nodeMap.end())
-		return it->second;
-
-	NodeInfo info = nodeManager.getNodeInfo(uiNode.get());
-	std::shared_ptr<AudioComponent> component(info.convertNodeToAudioComponent(uiNode.get()));
-	_nodeMap[uiNode->id] = component; // Registered before recursing so shared inputs (and cycles) reuse it
-
-	uiNode->audioComponentId = component->id;
-	uiNode->audioComponent = component.get();
-
-	auto inputs = getNodeInputs(uiNode, nodeManager, linkManager);
-	for (size_t pinIdx = 0; pinIdx < inputs.size() && pinIdx < uiNode->inputs.size(); pinIdx++)
-	{
-		int inputId = uiNode->inputs[pinIdx].inputId;
-		if (inputId < 0) continue;
-
-		for (auto& childUiNode : inputs[pinIdx])
-		{
-			auto childComponent = compileNode(childUiNode.node, nodeManager, linkManager);
-			if (childComponent)
-				component->addInput(inputId, childComponent, childUiNode.outputIndex);
-		}
-	}
-
-	return component;
 }
 
 std::vector<std::vector<Compiler::NodeConnection>> Compiler::getNodeInputs(

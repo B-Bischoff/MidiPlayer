@@ -1,6 +1,8 @@
 #pragma once
 
 #include <vector>
+#include <unordered_map>
+#include <unordered_set>
 #include <limits>
 #include <utility>
 #include "AudioComponent.hpp"
@@ -80,6 +82,54 @@ struct Polyphony : public AudioComponent {
 			buildVoiceGraph(v);
 			v.context.clear();
 			deactivateVoice(v);
+		}
+	}
+
+	// Bring every voice up to date after the template sub-graph was patched: existing copies
+	// keep their state, new template components get a fresh copy, copies of removed components
+	// are dropped, and every copy is rewired exactly like its template component.
+	void syncVoicesWithTemplate()
+	{
+		if (inputs[audioTemplate].empty())
+			return;
+
+		const Connection& templateConnection = inputs[audioTemplate].front();
+		templateOutputIndex = templateConnection.outputIndex;
+
+		std::vector<const AudioComponent*> templateNodes;
+		std::unordered_set<const AudioComponent*> visited;
+		collectGraph(templateConnection.component.get(), templateNodes, visited);
+
+		for (Voice& v : voices)
+		{
+			std::unordered_map<unsigned int, std::shared_ptr<AudioComponent>> copies;
+			for (const AudioComponent* original : templateNodes)
+			{
+				auto existing = v.bySource.find(original->id);
+				if (existing != v.bySource.end())
+					copies[original->id] = existing->second;
+				else
+				{
+					auto copy = original->clone();
+					copy->sourceId = original->sourceId;
+					copies[original->id] = copy;
+				}
+			}
+
+			for (const AudioComponent* original : templateNodes)
+			{
+				AudioComponent& copy = *copies[original->id];
+				copy.clearInputs();
+				for (size_t i = 0; i < original->inputs.size(); i++)
+				{
+					for (const Connection& connection : original->inputs[i])
+						copy.inputs[i].push_back({ copies[connection.component->id], connection.outputIndex });
+				}
+			}
+
+			v.graphRoot = copies[templateConnection.component->id];
+			v.bySource = std::move(copies);
+			collectReleaseNodes(v);
 		}
 	}
 
@@ -297,6 +347,16 @@ private:
 				oldest = &v;
 		}
 		return oldest;
+	}
+
+	static void collectGraph(const AudioComponent* node, std::vector<const AudioComponent*>& result, std::unordered_set<const AudioComponent*>& visited)
+	{
+		if (!visited.insert(node).second)
+			return;
+		result.push_back(node);
+		for (const auto& slot : node->inputs)
+			for (const Connection& connection : slot)
+				collectGraph(connection.component.get(), result, visited);
 	}
 
 	static bool releaseFinished(const Voice& v)
