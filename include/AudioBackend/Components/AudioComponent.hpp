@@ -17,7 +17,10 @@ struct AudioComponent {
 		int outputIndex = 0;
 	};
 
-	AudioComponent() : id(nextId++) { outputValues.resize(1, 0.0); }
+	// Original component -> its copy, filled by deepClone()
+	using CloneMap = std::unordered_map<const AudioComponent*, std::shared_ptr<AudioComponent>>;
+
+	AudioComponent() : id(nextId++), sourceId(id) { outputValues.resize(1, 0.0); }
 	virtual ~AudioComponent() {};
 
 	std::vector<std::vector<Connection>> inputs; // Each input can have multiple components connected to it
@@ -25,6 +28,7 @@ struct AudioComponent {
 
 	static unsigned int nextId;
 	unsigned int id;
+	unsigned int sourceId; // Id of the template component this one was copied from (its own id if not a copy)
 
 	static double time;
 
@@ -40,7 +44,10 @@ struct AudioComponent {
 	// Create a shallow clone (same type, same parameters, fresh state, no inputs wired)
 	virtual std::shared_ptr<AudioComponent> clone() const = 0;
 
-	// Deep clone: clone this node and recursively clone all its inputs.
+	// Deep clone: clone this node and recursively clone all its inputs. A component reached
+	// through several paths is cloned once, so the copy keeps the graph's shape.
+	// `copies` maps every original component to its copy.
+	std::shared_ptr<AudioComponent> deepClone(CloneMap& copies) const;
 	std::shared_ptr<AudioComponent> deepClone() const;
 
 	bool isMidiSource() const;
