@@ -25,6 +25,7 @@ public:
 	float values[2] = {};
 
 	int noteOn = 0; // Currently sounding note (0 = none)
+	unsigned int fontVersion = 0; // SoundFont::getVersion() of the loaded font
 	unsigned int lastSeenGeneration = 0;
 	bool noteOffSent = false;
 
@@ -49,21 +50,20 @@ public:
 
 	std::shared_ptr<AudioComponent> clone() const override {
 		auto c = std::make_shared<SoundFontPlayer>();
-		c->setSoundFont(tinySoundFont); // Shares font data, fresh voice state
+		c->setSoundFont(tinySoundFont, fontVersion); // Shares font data, fresh voice state
 		return c;
 	}
 
 	// Replace the instrument with a private copy of `source` (nullptr unloads it).
 	// The caller keeps ownership of `source` and may close it afterwards.
-	void setSoundFont(tsf* source)
+	void setSoundFont(tsf* source, unsigned int version)
 	{
 		tsf_close(tinySoundFont);
 		tinySoundFont = source ? tsf_copy(source) : nullptr;
+		fontVersion = version;
 		noteOn = 0;
 		noteOffSent = false;
 	}
-
-	bool hasSoundFont() const { return tinySoundFont != nullptr; }
 
 	int activeVoiceCount() const { return tinySoundFont ? tsf_active_voice_count(tinySoundFont) : 0; }
 

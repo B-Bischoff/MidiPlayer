@@ -577,7 +577,13 @@ struct SoundFontPlayerNode : public Node {
 	void assignToAudioComponent(AudioComponent* audioComponent) override
 	{
 		SoundFontPlayer* soundFontPlayer = dynamic_cast<SoundFontPlayer*>(audioComponent); assert(soundFontPlayer);
-		soundFontPlayer->setSoundFont(soundFont.getSoundFont());
+		soundFontPlayer->setSoundFont(soundFont.getSoundFont(), soundFont.getVersion());
+	}
+
+	bool operator==(const AudioComponent* component) override
+	{
+		const SoundFontPlayer* soundFontPlayer = dynamic_cast<const SoundFontPlayer*>(component); assert(soundFontPlayer);
+		return Node::operator==(component) && soundFontPlayer->fontVersion == soundFont.getVersion();
 	}
 
 	void render(std::queue<Message>& messages) override
@@ -590,18 +596,8 @@ struct SoundFontPlayerNode : public Node {
 			needToUpdateSoundFontFile = false;
 			if (soundFont.loadSoundFontFile(soundFontFilepath, audioInfos.sampleRate))
 				soundFontFilepath.clear();
-			if (audioComponent)
-				((SoundFontPlayer*)audioComponent)->setSoundFont(nullptr);
-		}
-
-		if (audioComponent && !((SoundFontPlayer*)audioComponent)->hasSoundFont())
-		{
-			tsf* loadedFont = soundFont.getSoundFont();
-			if (loadedFont != nullptr)
-			{
-				((SoundFontPlayer*)audioComponent)->setSoundFont(loadedFont);
-				Node::propertyChanged = true;
-			}
+			// The Compiler sees the new font version and pushes it to the backend
+			Node::propertyChanged = true;
 		}
 
 		ImGui::PushID(appendId("LoadSoundFontButton").c_str());
