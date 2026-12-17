@@ -109,38 +109,87 @@ void Compiler::applyStructureChanges(Instrument& instrument, NodeManager& nodeMa
 void Compiler::wireMaster(Instrument& instrument, unsigned int masterNodeId, const GraphStructure& structure)
 {
 	instrument.master.clearInputs();
+
+	// Polyphonic sub-graphs, keyed by their root UI node (the node linked to Master)
+	struct PolyRoot { unsigned int nodeId; int outputSlot; MidiSourceComponent* midiSource; };
+	std::vector<PolyRoot> roots;
 	std::unordered_map<unsigned int, std::shared_ptr<Polyphony>> polyMap;
+	for (const auto& [source, outputSlot, target, inputId] : structure.links)
+	{
+		if (target != masterNodeId || polyMap.count(source))
+			continue;
+		if (MidiSourceComponent* midiSource = findMidiSource(_nodeMap.at(source)))
+		{
+			polyMap[source] = nullptr;
+			roots.push_back({ source, outputSlot, midiSource });
+		}
+	}
+
+	// Reuse the existing Polyphony nodes so sounding voices survive the edit. Each one is claimed
+	// at most once: first by an unchanged root, then by a new root driven by the same MIDI source
+	// (e.g. an effect appended at the end of the chain changes the root)
+	std::unordered_set<const Polyphony*> claimed;
+	for (const PolyRoot& root : roots)
+	{
+		auto existing = _polyMap.find(root.nodeId);
+		if (existing != _polyMap.end())
+		{
+			polyMap[root.nodeId] = existing->second;
+			claimed.insert(existing->second.get());
+		}
+	}
+	for (const PolyRoot& root : roots)
+	{
+		if (polyMap[root.nodeId])
+			continue;
+		for (auto& [oldRoot, poly] : _polyMap)
+		{
+			if (poly->midiSource == root.midiSource && claimed.insert(poly.get()).second)
+			{
+				polyMap[root.nodeId] = poly;
+				break;
+			}
+		}
+	}
+
+	// Point each Polyphony at its template and bring its voices up to date
+	for (const PolyRoot& root : roots)
+	{
+		std::shared_ptr<Polyphony>& poly = polyMap[root.nodeId];
+		const bool reused = poly != nullptr;
+		if (!reused)
+			poly = std::make_shared<Polyphony>();
+
+		poly->clearInputs();
+		poly->midiSource = root.midiSource;
+		poly->addInput(Polyphony::audioTemplate, _nodeMap.at(root.nodeId), root.outputSlot);
+		if (reused)
+		{
+			poly->syncVoicesWithTemplate(); // Keeps sounding voices
+		}
+		else
+		{
+			poly->compileVoices();
+			// The MIDI source may have kept its state across the edit: re-announce held keys,
+			// otherwise this new Polyphony would only hear about keys pressed from now on
+			bool sharedSource = false;
+			for (const PolyRoot& other : roots)
+				sharedSource |= other.nodeId != root.nodeId && other.midiSource == root.midiSource;
+			if (!sharedSource)
+				root.midiSource->resendHeldNotes();
+		}
+	}
 
 	for (const auto& [source, outputSlot, target, inputId] : structure.links)
 	{
 		if (target != masterNodeId)
 			continue;
 
-		const std::shared_ptr<AudioComponent>& root = _nodeMap.at(source);
-
-		// A sub-graph driven by a MIDI source is played polyphonically
-		if (!containsMidiSource(root))
-		{
-			instrument.master.addInput(inputId, root, outputSlot);
-			continue;
-		}
-
-		std::shared_ptr<Polyphony>& poly = polyMap[source];
-		if (!poly)
-		{
-			auto existing = _polyMap.find(source);
-			const bool reused = existing != _polyMap.end();
-			poly = reused ? existing->second : std::make_shared<Polyphony>();
-
-			poly->clearInputs();
-			poly->midiSource = findMidiSource(root);
-			poly->addInput(Polyphony::audioTemplate, root, outputSlot);
-			if (reused)
-				poly->syncVoicesWithTemplate(); // Keeps sounding voices
-			else
-				poly->compileVoices();
-		}
-		instrument.master.addInput(inputId, poly);
+		auto poly = polyMap.find(source);
+		if (poly != polyMap.end())
+			instrument.master.addInput(inputId, poly->second);
+		else
+			instrument.master.addInput(inputId, _nodeMap.at(source), outputSlot);
 	}
 
 	_polyMap = std::move(polyMap);
@@ -151,6 +200,7 @@ void Compiler::applyParameterChanges(NodeManager& nodeManager)
 	for (auto& [uiNodeId, component] : _nodeMap)
 	{
 		std::shared_ptr<Node>& node = nodeManager.findNodeById(uiNodeId);
+
 		if (*node == component.get())
 			continue;
 

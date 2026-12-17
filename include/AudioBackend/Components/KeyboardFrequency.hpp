@@ -83,6 +83,8 @@ struct KeyboardFrequency : public MidiSourceComponent {
 		return events;
 	}
 
+	void resendHeldNotes() override { _previousNotes.clear(); }
+
 private:
 	std::vector<int> _previousNotes;
 	static inline const std::vector<MidiInfo> _emptyKeys = {};

@@ -6,6 +6,7 @@
 #include <tuple>
 #include <typeindex>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "AudioBackend/Components/Components.hpp"
 #include "AudioBackend/Components/MidiSourceComponent.hpp"
