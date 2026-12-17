@@ -201,6 +201,14 @@ void Compiler::applyParameterChanges(NodeManager& nodeManager)
 	{
 		std::shared_ptr<Node>& node = nodeManager.findNodeById(uiNodeId);
 
+		// A node deleted and recreated with the same id and links within one frame leaves the
+		// structure unchanged, but the new UI node does not point to its component yet
+		if (node->audioComponent != component.get())
+		{
+			node->audioComponentId = component->id;
+			node->audioComponent = component.get();
+		}
+
 		if (*node == component.get())
 			continue;
 
