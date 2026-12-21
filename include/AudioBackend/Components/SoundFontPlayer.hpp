@@ -22,6 +22,8 @@ private:
 public:
 	enum Inputs { midiInput, velocityInput };
 
+	static constexpr double MIDI_MAX_VELOCITY = 127.0;
+
 	float values[2] = {};
 
 	int noteOn = 0; // Currently sounding note (0 = none)
@@ -71,6 +73,18 @@ public:
 	// tsf keeps counting a voice as active until its release stage has ended
 	bool isReleaseFinished() const override { return !tinySoundFont || tsf_active_voice_count(tinySoundFont) == 0; }
 
+	// Note velocity in [0, 1]. Velocities are MIDI values (0-127). An unconnected velocity input
+	// uses the voice's own velocity, or full velocity outside a voice, instead of reading 0 (silence).
+	double getVelocity(const AudioInfos& audioInfos)
+	{
+		double midiVelocity = MIDI_MAX_VELOCITY;
+		if (!inputs[velocityInput].empty())
+			midiVelocity = getInputsValue(velocityInput, audioInfos);
+		else if (activeVoiceContext)
+			midiVelocity = activeVoiceContext->noteInfo.velocity;
+		return std::clamp(midiVelocity / MIDI_MAX_VELOCITY, 0.0, 1.0);
+	}
+
 	void computeOutputs(const AudioInfos& audioInfos) override
 	{
 		if (tinySoundFont == nullptr)
@@ -80,7 +94,7 @@ public:
 		}
 
 		double midiValue = getInputsValue(midiInput, audioInfos);
-		double velocityValue = getInputsValue(velocityInput, audioInfos);
+		const double velocity = getVelocity(audioInfos);
 
 		// The note input can be any signal (e.g. a note scaled by a Multiplier):
 		// snap it to the nearest key and treat anything outside the MIDI key
@@ -121,7 +135,7 @@ public:
 			lastSeenGeneration = gen;
 			if (noteOn != 0)
 				tsf_note_off(tinySoundFont, 0, noteOn); // Stop previous note before starting the new one
-			tsf_note_on(tinySoundFont, 0, note, (double)velocityValue / 255.0f);
+			tsf_note_on(tinySoundFont, 0, note, static_cast<float>(velocity));
 			noteOn = note;
 			noteOffSent = false;
 		}

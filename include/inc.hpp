@@ -59,7 +59,7 @@ struct AudioInfos {
 struct MidiInfo
 {
 	int keyIndex;
-	int velocity; // between 0 and 255
+	int velocity; // MIDI velocity, between 0 and 127
 	bool risingEdge; // Only true for the first frame, becomes false when holding key
 };
 
