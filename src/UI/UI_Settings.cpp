@@ -108,7 +108,7 @@ void UI::updateAudioChannels(Audio& audio, std::queue<Message>& messageQueue)
 		if (audio.setChannelNumber(1))
 			ImGui::InsertNotification({ImGuiToastType::Error, 5000, "Error changing channel(s) number to: 1"});
 		else
-			messageQueue.push(Message(AUDIO_CHANNELS_UPDATED, new unsigned int(audio.getSampleRate())));
+			messageQueue.push(Message(AUDIO_CHANNELS_UPDATED, new unsigned int(audio.getChannels())));
 	}
 	ImGui::SameLine();
 	if (ImGui::RadioButton("2 - Stereo", &selectedChannelMode, 2))
@@ -116,7 +116,7 @@ void UI::updateAudioChannels(Audio& audio, std::queue<Message>& messageQueue)
 		if (audio.setChannelNumber(2))
 			ImGui::InsertNotification({ImGuiToastType::Error, 5000, "Error changing channel(s) number to: 2"});
 		else
-			messageQueue.push(Message(AUDIO_CHANNELS_UPDATED, new unsigned int(audio.getSampleRate())));
+			messageQueue.push(Message(AUDIO_CHANNELS_UPDATED, new unsigned int(audio.getChannels())));
 	}
 }
 
