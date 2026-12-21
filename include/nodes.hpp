@@ -577,7 +577,7 @@ struct SoundFontPlayerNode : public Node {
 	void assignToAudioComponent(AudioComponent* audioComponent) override
 	{
 		SoundFontPlayer* soundFontPlayer = dynamic_cast<SoundFontPlayer*>(audioComponent); assert(soundFontPlayer);
-		soundFontPlayer->tinySoundFont = soundFont.getSoundFont();
+		soundFontPlayer->setSoundFont(soundFont.getSoundFont());
 	}
 
 	void render(std::queue<Message>& messages) override
@@ -591,15 +591,15 @@ struct SoundFontPlayerNode : public Node {
 			if (soundFont.loadSoundFontFile(soundFontFilepath, audioInfos.sampleRate))
 				soundFontFilepath.clear();
 			if (audioComponent)
-				((SoundFontPlayer*)audioComponent)->tinySoundFont = nullptr;
+				((SoundFontPlayer*)audioComponent)->setSoundFont(nullptr);
 		}
 
-		if (audioComponent && ((SoundFontPlayer*)audioComponent)->tinySoundFont == nullptr)
+		if (audioComponent && !((SoundFontPlayer*)audioComponent)->hasSoundFont())
 		{
 			tsf* loadedFont = soundFont.getSoundFont();
 			if (loadedFont != nullptr)
 			{
-				((SoundFontPlayer*)audioComponent)->tinySoundFont = loadedFont;
+				((SoundFontPlayer*)audioComponent)->setSoundFont(loadedFont);
 				Node::propertyChanged = true;
 			}
 		}
@@ -643,6 +643,7 @@ CEREAL_REGISTER_TYPE(HighPassFilterNode)
 CEREAL_REGISTER_TYPE(CombFilterNode)
 CEREAL_REGISTER_TYPE(OverdriveNode)
 CEREAL_REGISTER_TYPE(SoundFontPlayerNode)
+CEREAL_REGISTER_TYPE(MidiToFreqNode)
 
 // Register child class if it does not have serialization method.
 // This indicate cereal to use Node serialization method.
@@ -654,3 +655,4 @@ CEREAL_REGISTER_POLYMORPHIC_RELATION(Node, HighPassFilterNode)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(Node, CombFilterNode)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(Node, OverdriveNode)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(Node, SoundFontPlayerNode)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(Node, MidiToFreqNode)

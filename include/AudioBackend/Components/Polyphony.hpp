@@ -1,6 +1,8 @@
 #pragma once
 
 #include <vector>
+#include <limits>
+#include <utility>
 #include "AudioComponent.hpp"
 #include "MidiSourceComponent.hpp"
 #include "AudioBackend/VoiceContext.hpp"
@@ -10,22 +12,44 @@ struct Polyphony : public AudioComponent {
 
 	static constexpr int DEFAULT_MAX_VOICES = 8;
 
+	// Safety net: a releasing voice is freed after this long even if its
+	// release-tail components never report finished
+	static constexpr double MAX_RELEASE_SECONDS = 10.0;
+
+	// A stolen voice is faded out over this duration before the new note starts on it,
+	// avoiding the click of an instant pitch/amplitude jump
+	static constexpr double STEAL_FADE_SECONDS = 0.003;
+
 	struct Voice {
 		int noteId = -1;
 		bool active = false;
 		bool releasing = false;
-		int releaseSamples = 0;
+		double assignTime = 0.0;
+		double releaseStartTime = 0.0;
+		unsigned long assignOrder = 0; // Higher = assigned more recently
 		unsigned int generation = 0; // Incremented on each voice assignment
 		MidiInfo info = {};
 		VoiceContext context;
 		std::shared_ptr<AudioComponent> graphRoot;
+
+		// Components of graphRoot with a release stage (non-owning, kept alive by graphRoot).
+		// A released voice is freed once all of them have finished their release.
+		std::vector<AudioComponent*> releaseNodes;
+
+		// Voice stealing: the current note fades out, then pendingNote starts on a fresh graph.
+		// pendingNote is -1 if that note was released before the fade ended.
+		bool stealing = false;
+		double stealStartTime = 0.0;
+		int pendingNote = -1;
+		int pendingVelocity = 0;
+		double lastStealTime = std::numeric_limits<double>::lowest(); // When the last steal on this voice completed
 	};
 
 	int maxVoices;
-	bool hasEnvelope = false; // True if sub-graph contains an ADSR
 	int templateOutputIndex = 0; // Which output of the template sub-graph root each voice should read
 	std::vector<Voice> voices;
 	MidiSourceComponent* midiSource = nullptr;
+	unsigned long stealCount = 0; // Number of notes that had to steal a busy voice
 
 	Polyphony(int maxVoices = DEFAULT_MAX_VOICES)
 		: AudioComponent(), maxVoices(maxVoices)
@@ -46,18 +70,13 @@ struct Polyphony : public AudioComponent {
 		if (inputs[audioTemplate].empty())
 			return;
 
-		auto& templateConnection = inputs[audioTemplate].front();
-		auto& templateRoot = templateConnection.component;
-		templateOutputIndex = templateConnection.outputIndex;
-		hasEnvelope = containsEnvelope(templateRoot);
+		templateOutputIndex = inputs[audioTemplate].front().outputIndex;
 
 		for (Voice& v : voices)
 		{
-			v.graphRoot = templateRoot->deepClone();
+			buildVoiceGraph(v);
 			v.context.clear();
-			v.active = false;
-			v.releasing = false;
-			v.noteId = -1;
+			deactivateVoice(v);
 		}
 	}
 
@@ -66,12 +85,14 @@ struct Polyphony : public AudioComponent {
 		// Re-trigger if note already assigned
 		for (Voice& v : voices)
 		{
-			if ((v.active || v.releasing) && v.noteId == note)
+			if (v.stealing && v.pendingNote == note)
 			{
-				v.active = true;
-				v.releasing = false;
-				v.info = { note, velocity, true };
-				v.generation++;
+				v.pendingVelocity = velocity;
+				return;
+			}
+			if (!v.stealing && (v.active || v.releasing) && v.noteId == note)
+			{
+				startVoice(v, note, velocity, false);
 				return;
 			}
 		}
@@ -81,28 +102,29 @@ struct Polyphony : public AudioComponent {
 		{
 			if (!v.active && !v.releasing)
 			{
-				v.active = true;
-				v.releasing = false;
-				v.noteId = note;
-				v.info = { note, velocity, true };
-				v.generation++;
-				v.context.clear();
+				startVoice(v, note, velocity, true);
 				return;
 			}
 		}
 
-		// Voice stealing: replace first active voice
-		for (Voice& v : voices)
+		// Voice stealing: prefer the oldest release tail, then the oldest held note
+		Voice* stolen = findOldest([](const Voice& v) { return !v.stealing && v.releasing; }, &Voice::releaseStartTime);
+		if (!stolen)
+			stolen = findOldest([](const Voice& v) { return !v.stealing && v.active; }, &Voice::assignOrder);
+		// Every voice is already fading out for a steal: the newest note replaces the oldest pending one
+		if (!stolen)
+			stolen = findOldest([](const Voice& v) { return v.stealing; }, &Voice::stealStartTime);
+
+		if (stolen)
 		{
-			if (v.active)
+			stealCount++;
+			if (!stolen->stealing)
 			{
-				v.noteId = note;
-				v.info = { note, velocity, true };
-				v.releasing = false;
-				v.generation++;
-				v.context.clear();
-				return;
+				stolen->stealing = true;
+				stolen->stealStartTime = time;
 			}
+			stolen->pendingNote = note;
+			stolen->pendingVelocity = velocity;
 		}
 	}
 
@@ -110,18 +132,26 @@ struct Polyphony : public AudioComponent {
 	{
 		for (Voice& v : voices)
 		{
-			if (v.active && v.noteId == note)
+			// The pending note of a stolen voice was released before it could start
+			if (v.stealing && v.pendingNote == note)
+			{
+				v.pendingNote = -1;
+				return;
+			}
+
+			// A stealing voice's own note was stolen: its note-off must not affect the voice anymore
+			if (!v.stealing && v.active && v.noteId == note)
 			{
 				v.active = false;
-				if (hasEnvelope)
+				if (!v.releaseNodes.empty())
 				{
-					// Let ADSR release tail play out
+					// Let the release tail play out
 					v.releasing = true;
-					v.releaseSamples = 0;
+					v.releaseStartTime = time;
 				}
 				else
 				{
-					// No envelope — stop immediately
+					// No release stage — stop immediately
 					deactivateVoice(v);
 				}
 				return;
@@ -133,7 +163,8 @@ struct Polyphony : public AudioComponent {
 	{
 		v.active = false;
 		v.releasing = false;
-		v.releaseSamples = 0;
+		v.stealing = false;
+		v.pendingNote = -1;
 		v.noteId = -1;
 	}
 
@@ -169,22 +200,26 @@ struct Polyphony : public AudioComponent {
 
 			// Pull from the cloned sub-graph (single voice)
 			double voiceValue = v.graphRoot->getOutput(audioInfos, templateOutputIndex);
-			sum += voiceValue;
 
-			// Deactivate releasing voices that have gone silent
-			if (v.releasing)
+			if (v.stealing)
 			{
-				// Count consecutive near-silent samples to avoid false positives
-				// from oscillator zero-crossings
-				if (std::abs(voiceValue) < 1e-6)
-					v.releaseSamples++;
+				const double gain = 1.0 - (time - v.stealStartTime) / STEAL_FADE_SECONDS;
+				if (gain > 0.0)
+					voiceValue *= gain;
 				else
-					v.releaseSamples = 0;
-
-				// Require sustained silence (~5ms at 44100Hz) before deactivating
-				if (v.releaseSamples > 220)
-					deactivateVoice(v);
+				{
+					// Fade done: start the pending note on a fresh copy of the graph,
+					// so every component (envelopes, filters, ...) starts from silence
+					voiceValue = 0.0;
+					finishSteal(v);
+				}
 			}
+			// Free releasing voices once every release stage has ended
+			// (their state was just updated by the getOutput() call above)
+			else if (v.releasing && (releaseFinished(v) || time - v.releaseStartTime > MAX_RELEASE_SECONDS))
+				deactivateVoice(v);
+
+			sum += voiceValue;
 
 			activeVoiceContext = prevContext;
 		}
@@ -193,20 +228,69 @@ struct Polyphony : public AudioComponent {
 	}
 
 private:
-	// [TODO] Audio components that needs to play out their release tail should
-	// be marked with a flag, instead of hardcoding the check for specific component names.
-	//
-	// True if the sub-graph has its own release-tail mechanism, so on note-off
-	// we should let it fade out (releasing state) instead of cutting instantly.
-	// This covers both ADSR (explicit envelope) and SoundFontPlayer (whose
-	// underlying tsf/sf2 engine handles its own release stage internally).
-	static bool containsEnvelope(const std::shared_ptr<AudioComponent>& node)
+	unsigned long _assignCounter = 0;
+
+	void startVoice(Voice& v, int note, int velocity, bool clearContext)
 	{
-		if (!node) return false;
-		if (node->componentName == "ADSR" || node->componentName == "SoundFontPlayer") return true;
+		v.active = true;
+		v.releasing = false;
+		v.noteId = note;
+		v.info = { note, velocity, true };
+		v.generation++;
+		v.assignOrder = ++_assignCounter;
+		v.assignTime = time;
+		if (clearContext)
+			v.context.clear();
+	}
+
+	void finishSteal(Voice& v)
+	{
+		const int note = std::exchange(v.pendingNote, -1);
+
+		buildVoiceGraph(v);
+		deactivateVoice(v);
+		v.lastStealTime = time;
+		if (note >= 0)
+			startVoice(v, note, v.pendingVelocity, true);
+	}
+
+	void buildVoiceGraph(Voice& v)
+	{
+		v.graphRoot = inputs[audioTemplate].front().component->deepClone();
+		v.releaseNodes.clear();
+		collectReleaseNodes(v.graphRoot, v.releaseNodes);
+	}
+
+	// Oldest voice matching `eligible`, compared on `age` (smaller = older), or nullptr
+	template<typename Eligible, typename Age>
+	Voice* findOldest(Eligible eligible, Age Voice::* age)
+	{
+		Voice* oldest = nullptr;
+		for (Voice& v : voices)
+		{
+			if (eligible(v) && (!oldest || v.*age < oldest->*age))
+				oldest = &v;
+		}
+		return oldest;
+	}
+
+	static bool releaseFinished(const Voice& v)
+	{
+		for (const AudioComponent* node : v.releaseNodes)
+		{
+			if (!node->isReleaseFinished())
+				return false;
+		}
+		return true;
+	}
+
+	static void collectReleaseNodes(const std::shared_ptr<AudioComponent>& node, std::vector<AudioComponent*>& result)
+	{
+		if (!node) return;
+		if (node->hasReleaseTail())
+			result.push_back(node.get());
 		for (auto& slot : node->inputs)
 			for (auto& child : slot)
-				if (containsEnvelope(child.component)) return true;
-		return false;
+				collectReleaseNodes(child.component, result);
 	}
 };
