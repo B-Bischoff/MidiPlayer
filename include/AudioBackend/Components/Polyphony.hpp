@@ -3,6 +3,7 @@
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
+#include <cmath>
 #include <limits>
 #include <utility>
 #include "AudioComponent.hpp"
@@ -18,6 +19,12 @@ struct Polyphony : public AudioComponent {
 	// release-tail components never report finished
 	static constexpr double MAX_RELEASE_SECONDS = 10.0;
 
+	// Components after the envelopes (e.g. an echo) can keep sounding once every release stage has ended:
+	// a released voice is only freed after its output stayed below SILENCE_THRESHOLD (about -60 dB)
+	// for SILENCE_HOLD_SECONDS, so their tail isn't cut
+	static constexpr double SILENCE_THRESHOLD = 0.001;
+	static constexpr double SILENCE_HOLD_SECONDS = 0.05;
+
 	// A stolen voice is faded out over this duration before the new note starts on it,
 	// avoiding the click of an instant pitch/amplitude jump
 	static constexpr double STEAL_FADE_SECONDS = 0.003;
@@ -28,6 +35,7 @@ struct Polyphony : public AudioComponent {
 		bool releasing = false;
 		double assignTime = 0.0;
 		double releaseStartTime = 0.0;
+		double lastAudibleTime = 0.0; // Last time the voice output was above SILENCE_THRESHOLD
 		unsigned long assignOrder = 0; // Higher = assigned more recently
 		unsigned int generation = 0; // Incremented on each voice assignment
 		MidiInfo info = {};
@@ -201,6 +209,7 @@ struct Polyphony : public AudioComponent {
 					// Let the release tail play out
 					v.releasing = true;
 					v.releaseStartTime = time;
+					v.lastAudibleTime = time;
 				}
 				else
 				{
@@ -274,10 +283,16 @@ struct Polyphony : public AudioComponent {
 					finishSteal(v);
 				}
 			}
-			// Free releasing voices once every release stage has ended
+			// Free releasing voices once every release stage has ended and the voice has gone quiet
 			// (their state was just updated by the getOutput() call above)
-			else if (v.releasing && (releaseFinished(v) || time - v.releaseStartTime > MAX_RELEASE_SECONDS))
-				deactivateVoice(v);
+			else if (v.releasing)
+			{
+				if (std::abs(voiceValue) > SILENCE_THRESHOLD)
+					v.lastAudibleTime = time;
+				const bool silent = time - v.lastAudibleTime >= SILENCE_HOLD_SECONDS;
+				if ((releaseFinished(v) && silent) || time - v.releaseStartTime > MAX_RELEASE_SECONDS)
+					deactivateVoice(v);
+			}
 
 			sum += voiceValue;
 
