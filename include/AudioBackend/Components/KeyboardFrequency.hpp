@@ -37,6 +37,9 @@ struct KeyboardFrequency : public MidiSourceComponent {
 		outputValues[velocityOutput] = 0.0;
 	}
 
+	void resendHeldNotes() override { _previousNotes.clear(); }
+
+protected:
 	// MIDI output: generate NoteOn/NoteOff events for Polyphony
 	std::vector<MidiEvent> processMidi(const AudioInfos& audioInfos) override
 	{
@@ -82,8 +85,6 @@ struct KeyboardFrequency : public MidiSourceComponent {
 
 		return events;
 	}
-
-	void resendHeldNotes() override { _previousNotes.clear(); }
 
 private:
 	std::vector<int> _previousNotes;

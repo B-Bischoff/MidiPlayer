@@ -233,7 +233,7 @@ struct Polyphony : public AudioComponent {
 		// Only process MIDI events once per sample (skip on second channel in stereo)
 		if (midiSource && audioInfos.currentChannel == 0)
 		{
-			auto events = midiSource->processMidi(audioInfos);
+			const std::vector<MidiEvent>& events = midiSource->pollMidi(audioInfos);
 			for (const MidiEvent& e : events)
 			{
 				if (e.type == MidiEvent::NoteOn)
