@@ -92,9 +92,17 @@
                             {
                                 "pin_id": 21,
                                 "node_id": 20,
-                                "pin_name": "frequency >",
+                                "pin_name": "note >",
                                 "pin_kind": 0,
-                                "pin_input_id": -1,
+                                "pin_input_id": 0,
+                                "pin_mode": 0
+                            },
+                            {
+                                "pin_id": 209,
+                                "node_id": 20,
+                                "pin_name": "velocity >",
+                                "pin_kind": 0,
+                                "pin_input_id": 1,
                                 "pin_mode": 0
                             }
                         ],
@@ -1958,6 +1966,45 @@
                 "x": 3.4028234663852887e38,
                 "y": 3.4028234663852887e38
             }
+        },
+        {
+            "node": {
+                "polymorphic_id": 2147483656,
+                "polymorphic_name": "MidiToFreqNode",
+                "ptr_wrapper": {
+                    "id": 2147483696,
+                    "data": {
+                        "node_id": 210,
+                        "node_name": "Midi To Frequency",
+                        "node_type": 0,
+                        "node_inputs": [
+                            {
+                                "pin_id": 211,
+                                "node_id": 210,
+                                "pin_name": "> midi note",
+                                "pin_kind": 1,
+                                "pin_input_id": 0,
+                                "pin_mode": 0
+                            }
+                        ],
+                        "node_outputs": [
+                            {
+                                "pin_id": 212,
+                                "node_id": 210,
+                                "pin_name": "output >",
+                                "pin_kind": 0,
+                                "pin_input_id": -1,
+                                "pin_mode": 0
+                            }
+                        ],
+                        "node_hidden": false
+                    }
+                }
+            },
+            "position": {
+                "x": -1200.0,
+                "y": 385.0
+            }
         }
     ],
     "links": [
@@ -1974,12 +2021,12 @@
         {
             "link_id": 33,
             "link_input_id": 23,
-            "link_output_id": 21
+            "link_output_id": 212
         },
         {
             "link_id": 27,
             "link_input_id": 25,
-            "link_output_id": 21
+            "link_output_id": 212
         },
         {
             "link_id": 41,
@@ -2164,27 +2211,27 @@
         {
             "link_id": 179,
             "link_input_id": 54,
-            "link_output_id": 21
+            "link_output_id": 212
         },
         {
             "link_id": 180,
             "link_input_id": 80,
-            "link_output_id": 21
+            "link_output_id": 212
         },
         {
             "link_id": 181,
             "link_input_id": 105,
-            "link_output_id": 21
+            "link_output_id": 212
         },
         {
             "link_id": 182,
             "link_input_id": 130,
-            "link_output_id": 21
+            "link_output_id": 212
         },
         {
             "link_id": 183,
             "link_input_id": 155,
-            "link_output_id": 21
+            "link_output_id": 212
         },
         {
             "link_id": 190,
@@ -2245,6 +2292,11 @@
             "link_id": 208,
             "link_input_id": 198,
             "link_output_id": 207
+        },
+        {
+            "link_id": 213,
+            "link_input_id": 211,
+            "link_output_id": 21
         }
     ]
 }

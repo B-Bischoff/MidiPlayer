@@ -175,9 +175,17 @@
                             {
                                 "pin_id": 28,
                                 "node_id": 27,
-                                "pin_name": "frequency >",
+                                "pin_name": "note >",
                                 "pin_kind": 0,
-                                "pin_input_id": -1,
+                                "pin_input_id": 0,
+                                "pin_mode": 0
+                            },
+                            {
+                                "pin_id": 76,
+                                "node_id": 27,
+                                "pin_name": "velocity >",
+                                "pin_kind": 0,
+                                "pin_input_id": 1,
                                 "pin_mode": 0
                             }
                         ],
@@ -350,7 +358,7 @@
                                 "node_id": 19,
                                 "pin_name": "output >",
                                 "pin_kind": 0,
-                                "pin_input_id": 3,
+                                "pin_input_id": -1,
                                 "pin_mode": 0
                             }
                         ],
@@ -650,6 +658,45 @@
                 "x": 3.4028234663852887e38,
                 "y": 3.4028234663852887e38
             }
+        },
+        {
+            "node": {
+                "polymorphic_id": 2147483657,
+                "polymorphic_name": "MidiToFreqNode",
+                "ptr_wrapper": {
+                    "id": 2147483664,
+                    "data": {
+                        "node_id": 77,
+                        "node_name": "Midi To Frequency",
+                        "node_type": 0,
+                        "node_inputs": [
+                            {
+                                "pin_id": 78,
+                                "node_id": 77,
+                                "pin_name": "> midi note",
+                                "pin_kind": 1,
+                                "pin_input_id": 0,
+                                "pin_mode": 0
+                            }
+                        ],
+                        "node_outputs": [
+                            {
+                                "pin_id": 79,
+                                "node_id": 77,
+                                "pin_name": "output >",
+                                "pin_kind": 0,
+                                "pin_input_id": -1,
+                                "pin_mode": 0
+                            }
+                        ],
+                        "node_hidden": false
+                    }
+                }
+            },
+            "position": {
+                "x": -656.0,
+                "y": -15.0
+            }
         }
     ],
     "links": [
@@ -661,7 +708,7 @@
         {
             "link_id": 9,
             "link_input_id": 4,
-            "link_output_id": 28
+            "link_output_id": 79
         },
         {
             "link_id": 47,
@@ -721,7 +768,7 @@
         {
             "link_id": 72,
             "link_input_id": 69,
-            "link_output_id": 28
+            "link_output_id": 79
         },
         {
             "link_id": 75,
@@ -752,6 +799,11 @@
             "link_id": 59,
             "link_input_id": 34,
             "link_output_id": 70
+        },
+        {
+            "link_id": 80,
+            "link_input_id": 78,
+            "link_output_id": 28
         }
     ]
 }
