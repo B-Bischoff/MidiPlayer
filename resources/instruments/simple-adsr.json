@@ -142,9 +142,17 @@
               {
                 "pin_id": 21,
                 "node_id": 20,
-                "pin_name": "frequency >",
+                "pin_name": "note >",
                 "pin_kind": 0,
-                "pin_input_id": -1,
+                "pin_input_id": 0,
+                "pin_mode": 0
+              },
+              {
+                "pin_id": 35,
+                "node_id": 20,
+                "pin_name": "velocity >",
+                "pin_kind": 0,
+                "pin_input_id": 1,
                 "pin_mode": 0
               }
             ],
@@ -272,13 +280,52 @@
         "x": -440,
         "y": 16
       }
+    },
+    {
+      "node": {
+        "polymorphic_id": 2147483655,
+        "polymorphic_name": "MidiToFreqNode",
+        "ptr_wrapper": {
+          "id": 2147483655,
+          "data": {
+            "node_id": 36,
+            "node_name": "Midi To Frequency",
+            "node_type": 0,
+            "node_inputs": [
+              {
+                "pin_id": 37,
+                "node_id": 36,
+                "pin_name": "> midi note",
+                "pin_kind": 1,
+                "pin_input_id": 0,
+                "pin_mode": 0
+              }
+            ],
+            "node_outputs": [
+              {
+                "pin_id": 38,
+                "node_id": 36,
+                "pin_name": "output >",
+                "pin_kind": 0,
+                "pin_input_id": -1,
+                "pin_mode": 0
+              }
+            ],
+            "node_hidden": false
+          }
+        }
+      },
+      "position": {
+        "x": -751,
+        "y": 296
+      }
     }
   ],
   "links": [
     {
       "link_id": 22,
       "link_input_id": 15,
-      "link_output_id": 21
+      "link_output_id": 38
     },
     {
       "link_id": 30,
@@ -293,7 +340,7 @@
     {
       "link_id": 33,
       "link_input_id": 23,
-      "link_output_id": 21
+      "link_output_id": 38
     },
     {
       "link_id": 34,
@@ -304,6 +351,11 @@
       "link_id": 10,
       "link_input_id": 7,
       "link_output_id": 4
+    },
+    {
+      "link_id": 39,
+      "link_input_id": 37,
+      "link_output_id": 21
     }
   ]
 }

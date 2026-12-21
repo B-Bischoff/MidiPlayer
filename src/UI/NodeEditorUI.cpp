@@ -406,6 +406,8 @@ void NodeEditorUI::loadFile(Master& master, const fs::path& path)
 		inputPin.sliderValue = &number->value;
 	}
 
+	// New node objects may reuse the previous ids: don't let the Compiler diff against them
+	_compiler.invalidate();
 	_UIModified = true;
 	_navigateToContent = true;
 }
@@ -433,6 +435,8 @@ void NodeEditorUI::loadFile(Master& master, std::stringstream& stream)
 		inputPin.sliderValue = &number->value;
 	}
 
+	// New node objects may reuse the previous ids: don't let the Compiler diff against them
+	_compiler.invalidate();
 	_UIModified = true;
 	_navigateToContent = true;
 }

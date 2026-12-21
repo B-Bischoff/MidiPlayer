@@ -65,8 +65,14 @@ public:
 			gen = standaloneGeneration;
 		}
 
+		// A connected trigger lets a new assignment start the envelope only while it is non-zero.
+		// Inside a voice, an unconnected trigger follows the voice's note instead of reading 0
+		// (which would never start the envelope and leave it on its default, uninitialized curve).
+		const bool triggerConnected = !inputs[trigger].empty();
+		const bool triggered = triggerConnected ? triggerValue != 0.0 : activeVoiceContext != nullptr;
+
 		// Detect new voice assignment
-		if (gen != lastSeenGeneration && triggerValue != 0.0)
+		if (gen != lastSeenGeneration && triggered)
 		{
 			bool wasActive = (lastSeenGeneration != 0);
 			lastSeenGeneration = gen;

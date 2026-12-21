@@ -1,6 +1,10 @@
 #pragma once
 
+#include <map>
 #include <memory>
+#include <set>
+#include <tuple>
+#include <typeindex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -14,9 +18,16 @@
 
 #include "Logger.hpp"
 
+// Turns the UI node graph into the backend AudioComponent graph.
+// Each compile diffs the UI graph against the previous one and patches the backend in place:
+// components of unchanged nodes (and every voice copy of them) keep their state, so sounding
+// notes are not interrupted. The first compile is simply a diff against an empty graph.
 class Compiler {
 public:
 	void compile(Instrument& instrument, NodeManager& nodeManager, LinkManager& linkManager);
+
+	// Drop the compiled graph: the next compile rebuilds everything (e.g. after loading a file)
+	void invalidate();
 
 private:
 	// A link resolved to its source UI node plus the specific output slot
@@ -26,18 +37,40 @@ private:
 		int outputIndex = 0;
 	};
 
-	// Maps UI node ID → backend AudioComponent (persists across compile calls for diffing)
+	// Shape of the UI graph reachable from Master, compared between compiles
+	struct GraphStructure {
+		// { source node id, source output slot, target node id, target input id }
+		using Link = std::tuple<unsigned int, int, unsigned int, int>;
+
+		std::map<unsigned int, std::type_index> nodes; // UI node id -> node type
+		std::set<Link> links;
+
+		bool operator==(const GraphStructure& other) const { return nodes == other.nodes && links == other.links; }
+		bool operator!=(const GraphStructure& other) const { return !(*this == other); }
+	};
+
+	GraphStructure _lastStructure;
+	const Instrument* _lastInstrument = nullptr;
+
+	// Maps UI node ID → template AudioComponent
 	std::unordered_map<unsigned int, std::shared_ptr<AudioComponent>> _nodeMap;
 
-	// Maps sub-graph root UI node ID → Polyphony node (persists across compiles to preserve voice state)
+	// Maps sub-graph root UI node ID → Polyphony node
 	std::unordered_map<unsigned int, std::shared_ptr<Polyphony>> _polyMap;
 
-	// Recursively compile a UI node and its inputs into AudioComponents
-	std::shared_ptr<AudioComponent> compileNode(
-		const std::shared_ptr<Node>& uiNode,
-		NodeManager& nodeManager,
-		LinkManager& linkManager,
-		std::unordered_set<unsigned int>& activeNodes);
+	GraphStructure buildStructure(NodeManager& nodeManager, LinkManager& linkManager) const;
+	void addToStructure(const std::shared_ptr<Node>& node, NodeManager& nodeManager, LinkManager& linkManager, GraphStructure& structure) const;
+
+	// Patch the backend to match a new graph structure: create/drop components of nodes that
+	// joined/left the graph, rewire, then update Master and the Polyphony voices
+	void applyStructureChanges(Instrument& instrument, NodeManager& nodeManager, const GraphStructure& structure);
+
+	// Rebuild Master's inputs, wrapping sub-graphs driven by a MIDI source in a Polyphony
+	// (existing Polyphony nodes are kept and their voices synced with the patched template)
+	void wireMaster(Instrument& instrument, unsigned int masterNodeId, const GraphStructure& structure);
+
+	// Push changed UI parameters into the template components and their voice copies
+	void applyParameterChanges(NodeManager& nodeManager);
 
 	// Get the UI nodes (and the specific output slot used) connected to each input pin of a node
 	static std::vector<std::vector<NodeConnection>> getNodeInputs(
@@ -50,7 +83,4 @@ private:
 
 	// Find the first MidiSourceComponent in a sub-tree
 	static MidiSourceComponent* findMidiSource(const std::shared_ptr<AudioComponent>& node);
-
-	// Debug: log the compiled backend tree
-	static void debugPrintTree(const std::shared_ptr<AudioComponent>& node, int depth = 0);
 };

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <vector>
+#include <unordered_map>
+#include <unordered_set>
+#include <cmath>
 #include <limits>
 #include <utility>
 #include "AudioComponent.hpp"
@@ -16,6 +19,12 @@ struct Polyphony : public AudioComponent {
 	// release-tail components never report finished
 	static constexpr double MAX_RELEASE_SECONDS = 10.0;
 
+	// Components after the envelopes (e.g. an echo) can keep sounding once every release stage has ended:
+	// a released voice is only freed after its output stayed below SILENCE_THRESHOLD (about -60 dB)
+	// for SILENCE_HOLD_SECONDS, so their tail isn't cut
+	static constexpr double SILENCE_THRESHOLD = 0.001;
+	static constexpr double SILENCE_HOLD_SECONDS = 0.05;
+
 	// A stolen voice is faded out over this duration before the new note starts on it,
 	// avoiding the click of an instant pitch/amplitude jump
 	static constexpr double STEAL_FADE_SECONDS = 0.003;
@@ -26,11 +35,15 @@ struct Polyphony : public AudioComponent {
 		bool releasing = false;
 		double assignTime = 0.0;
 		double releaseStartTime = 0.0;
+		double lastAudibleTime = 0.0; // Last time the voice output was above SILENCE_THRESHOLD
 		unsigned long assignOrder = 0; // Higher = assigned more recently
 		unsigned int generation = 0; // Incremented on each voice assignment
 		MidiInfo info = {};
 		VoiceContext context;
 		std::shared_ptr<AudioComponent> graphRoot;
+
+		// Template component id -> this voice's copy of it
+		std::unordered_map<unsigned int, std::shared_ptr<AudioComponent>> bySource;
 
 		// Components of graphRoot with a release stage (non-owning, kept alive by graphRoot).
 		// A released voice is freed once all of them have finished their release.
@@ -77,6 +90,54 @@ struct Polyphony : public AudioComponent {
 			buildVoiceGraph(v);
 			v.context.clear();
 			deactivateVoice(v);
+		}
+	}
+
+	// Bring every voice up to date after the template sub-graph was patched: existing copies
+	// keep their state, new template components get a fresh copy, copies of removed components
+	// are dropped, and every copy is rewired exactly like its template component.
+	void syncVoicesWithTemplate()
+	{
+		if (inputs[audioTemplate].empty())
+			return;
+
+		const Connection& templateConnection = inputs[audioTemplate].front();
+		templateOutputIndex = templateConnection.outputIndex;
+
+		std::vector<const AudioComponent*> templateNodes;
+		std::unordered_set<const AudioComponent*> visited;
+		collectGraph(templateConnection.component.get(), templateNodes, visited);
+
+		for (Voice& v : voices)
+		{
+			std::unordered_map<unsigned int, std::shared_ptr<AudioComponent>> copies;
+			for (const AudioComponent* original : templateNodes)
+			{
+				auto existing = v.bySource.find(original->id);
+				if (existing != v.bySource.end())
+					copies[original->id] = existing->second;
+				else
+				{
+					auto copy = original->clone();
+					copy->sourceId = original->sourceId;
+					copies[original->id] = copy;
+				}
+			}
+
+			for (const AudioComponent* original : templateNodes)
+			{
+				AudioComponent& copy = *copies[original->id];
+				copy.clearInputs();
+				for (size_t i = 0; i < original->inputs.size(); i++)
+				{
+					for (const Connection& connection : original->inputs[i])
+						copy.inputs[i].push_back({ copies[connection.component->id], connection.outputIndex });
+				}
+			}
+
+			v.graphRoot = copies[templateConnection.component->id];
+			v.bySource = std::move(copies);
+			collectReleaseNodes(v);
 		}
 	}
 
@@ -148,6 +209,7 @@ struct Polyphony : public AudioComponent {
 					// Let the release tail play out
 					v.releasing = true;
 					v.releaseStartTime = time;
+					v.lastAudibleTime = time;
 				}
 				else
 				{
@@ -157,6 +219,13 @@ struct Polyphony : public AudioComponent {
 				return;
 			}
 		}
+	}
+
+	// This voice's copy of the template component `templateId`, or nullptr
+	static AudioComponent* voiceCopy(const Voice& v, unsigned int templateId)
+	{
+		auto it = v.bySource.find(templateId);
+		return it != v.bySource.end() ? it->second.get() : nullptr;
 	}
 
 	void deactivateVoice(Voice& v)
@@ -173,7 +242,7 @@ struct Polyphony : public AudioComponent {
 		// Only process MIDI events once per sample (skip on second channel in stereo)
 		if (midiSource && audioInfos.currentChannel == 0)
 		{
-			auto events = midiSource->processMidi(audioInfos);
+			const std::vector<MidiEvent>& events = midiSource->pollMidi(audioInfos);
 			for (const MidiEvent& e : events)
 			{
 				if (e.type == MidiEvent::NoteOn)
@@ -214,10 +283,16 @@ struct Polyphony : public AudioComponent {
 					finishSteal(v);
 				}
 			}
-			// Free releasing voices once every release stage has ended
+			// Free releasing voices once every release stage has ended and the voice has gone quiet
 			// (their state was just updated by the getOutput() call above)
-			else if (v.releasing && (releaseFinished(v) || time - v.releaseStartTime > MAX_RELEASE_SECONDS))
-				deactivateVoice(v);
+			else if (v.releasing)
+			{
+				if (std::abs(voiceValue) > SILENCE_THRESHOLD)
+					v.lastAudibleTime = time;
+				const bool silent = time - v.lastAudibleTime >= SILENCE_HOLD_SECONDS;
+				if ((releaseFinished(v) && silent) || time - v.releaseStartTime > MAX_RELEASE_SECONDS)
+					deactivateVoice(v);
+			}
 
 			sum += voiceValue;
 
@@ -256,9 +331,24 @@ private:
 
 	void buildVoiceGraph(Voice& v)
 	{
-		v.graphRoot = inputs[audioTemplate].front().component->deepClone();
+		AudioComponent::CloneMap copies;
+		v.graphRoot = inputs[audioTemplate].front().component->deepClone(copies);
+
+		v.bySource.clear();
+		for (auto& [original, copy] : copies)
+			v.bySource[original->id] = copy;
+
+		collectReleaseNodes(v);
+	}
+
+	static void collectReleaseNodes(Voice& v)
+	{
 		v.releaseNodes.clear();
-		collectReleaseNodes(v.graphRoot, v.releaseNodes);
+		for (auto& [templateId, copy] : v.bySource)
+		{
+			if (copy->hasReleaseTail())
+				v.releaseNodes.push_back(copy.get());
+		}
 	}
 
 	// Oldest voice matching `eligible`, compared on `age` (smaller = older), or nullptr
@@ -274,6 +364,16 @@ private:
 		return oldest;
 	}
 
+	static void collectGraph(const AudioComponent* node, std::vector<const AudioComponent*>& result, std::unordered_set<const AudioComponent*>& visited)
+	{
+		if (!visited.insert(node).second)
+			return;
+		result.push_back(node);
+		for (const auto& slot : node->inputs)
+			for (const Connection& connection : slot)
+				collectGraph(connection.component.get(), result, visited);
+	}
+
 	static bool releaseFinished(const Voice& v)
 	{
 		for (const AudioComponent* node : v.releaseNodes)
@@ -282,15 +382,5 @@ private:
 				return false;
 		}
 		return true;
-	}
-
-	static void collectReleaseNodes(const std::shared_ptr<AudioComponent>& node, std::vector<AudioComponent*>& result)
-	{
-		if (!node) return;
-		if (node->hasReleaseTail())
-			result.push_back(node.get());
-		for (auto& slot : node->inputs)
-			for (auto& child : slot)
-				collectReleaseNodes(child.component, result);
 	}
 };
